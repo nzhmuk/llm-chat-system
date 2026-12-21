@@ -1,0 +1,65 @@
+name: Claude Security Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "llm-service/**"
+
+jobs:
+  security-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Review API authentication
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            You review this pull request for ONE concern only: authentication of the
+            LLM service API in llm-service/api. The PR branch is checked out in the
+            working directory. Read the diff with `gh pr diff`.
+
+            How authentication works in this service:
+            - app/security.py defines `require_api_key`, which checks the header
+              `Authorization: Bearer <LLM_API_KEY>` with `secrets.compare_digest`.
+            - app/main.py mounts the chat router with
+              `dependencies=[Depends(require_api_key)]`. The health router is mounted
+              without it, and only `GET /health` is meant to be public.
+
+            Report a finding only when the PR does one of these:
+            1. Adds or changes a route that reaches the model (`generate_response`,
+               `stream_response` or anything else in app/services/ollama_client.py)
+               without `require_api_key` on the route or on the router it is mounted on.
+            2. Weakens `require_api_key`: accepts a missing or empty key, compares
+               without `secrets.compare_digest`, adds a default or fallback key, or
+               returns or logs the key.
+            3. Puts an API key, token or password in code, config or an example file.
+
+            Ignore everything else: style, performance, other bugs, other security
+            topics. Read the files you need to see how a changed router is mounted.
+
+            Post exactly one comment with `gh pr comment ${{ github.event.pull_request.number }} --body "..."`:
+            - Findings: start with "Security review (API auth): N finding(s)", then for
+              each one the file and line, what is wrong, which rule above it breaks,
+              and the fix.
+            - No findings: the single line "Security review (API auth): no issues found."
+            Do not finish without posting the comment.
+          claude_args: |
+            --max-turns 10
+            --max-budget-usd 1.00
+            --tools "Bash,Read,Grep,Glob"
+            --allowedTools "Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
